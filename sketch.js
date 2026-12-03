@@ -201,7 +201,7 @@ function surfacePoint() {
 
   // 골드 넥의 세로 플루팅(홈) — 참조 이미지의 물결 리브
   if (y > -160 && y < 0) {
-    r *= 1 + 0.045 * Math.sin(a * 14 + Math.sin(y * 0.05) * 0.6);
+    r *= 1 + 0.045 * Math.sin(a * 16 + Math.sin(y * 0.05) * 0.6);
   }
 
   r = Math.max(0.5, r + (Math.random() - 0.5) * 1.6);
@@ -231,7 +231,7 @@ function helixPoint() {
 }
 
 // 골드 넥의 세로 리브(ridge)를 따라 흐르는 입자
-const RIDGES = 14;
+const RIDGES = 16;
 
 function neckRidgePoint() {
   const k = Math.floor(Math.random() * RIDGES);
@@ -345,7 +345,7 @@ class Particle {
         break;
 
       default:
-        if (this.hy < -163) {
+        if (this.hy < -164) {
           // 큰 진주 스토퍼
           base = PAL.spark;
           alpha = 0.7 + Math.random() * 0.28;
@@ -354,9 +354,9 @@ class Particle {
         } else if (this.hy < 0) {
           // 트럼펫형 골드 넥
           base = PAL.neck;
-          alpha = 0.38 + Math.random() * 0.3;
-          size = 0.95 + Math.random() * 1.0;
-          glow = 0.26;
+          alpha = 0.44 + Math.random() * 0.3;
+          size = 1.05 + Math.random() * 0.95;
+          glow = 0.3;
         } else if (this.hy > 212) {
           // 바닥의 투명 유리 풋
           base = PAL.base;
@@ -597,7 +597,7 @@ function spawnParticles() {
 
   const nShell = Math.round(count * 0.55);
   const nHelix = Math.round(count * 0.17);
-  const nRidge = Math.round(count * 0.06);
+  const nRidge = Math.round(count * 0.07);
   const nLiquid = Math.round(count * 0.09);
   const nSparkle = Math.round(count * 0.05);
   const nHalo = count - nShell - nHelix - nRidge - nLiquid - nSparkle;
@@ -664,7 +664,7 @@ function draw() {
   const cx = width / 2;
   const cy = height * 0.5;
   const scale =
-    Math.min(height * 0.00127, width * 0.00255) *
+    Math.min(height * 0.00131, width * 0.00255) *
     zoom *
     (1 + Math.sin(t * 0.7) * 0.006);
 
