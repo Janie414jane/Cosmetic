@@ -1,18 +1,34 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ko">
   <head>
-    <script src="https://cdn.jsdelivr.net/npm/p5@2.4.0/lib/p5.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/p5.sound@0.4.2/dist/p5.sound.min.js"></script>
-    
-    
-    
-    <link rel="stylesheet" type="text/css" href="style.css">
     <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"
+    />
+    <title>ÉCLAT — 빛으로 빚은 향</title>
+    <meta
+      name="description"
+      content="파티클과 힘으로 빚어낸 향수 플라콘. 드래그로 돌리고, 마우스로 흔들고, 클릭해 흩어뜨려 보세요."
+    />
 
+    <link rel="stylesheet" type="text/css" href="style.css" />
   </head>
+
   <body>
-    <main>
-    </main>
+    <div class="stage" id="stage" aria-hidden="true"></div>
+
+    <div class="ui" aria-hidden="true">
+      <div class="frame"></div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/p5@2.4.0/lib/p5.js"></script>
+    <script>
+      // CDN을 못 쓰는 환경에서는 저장소의 로컬 p5로 폴백
+      if (!window.p5) {
+        document.write('<script src="p5.js"><\/script>');
+      }
+    </script>
     <script src="sketch.js"></script>
   </body>
 </html>
