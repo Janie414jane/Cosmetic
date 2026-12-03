@@ -6,7 +6,15 @@
    1. 3D 병 표면 좌표를 생성한다 (회전체 profile)
    2. 매 프레임 Y축 회전 + 원근 투영 → 2D 목표점
    3. 스프링 / 감쇠 / 유동장 / 마우스 척력으로 파티클을 움직인다
-   4. 깊이에 따라 밝기·크기를 바꿔 회전 착시를 강화한다
+   4. 파티클 종류 사이의 비대칭 인력/척력 행렬(REL)을 더한다
+   5. 깊이에 따라 밝기·크기를 바꿔 회전 착시를 강화한다
+
+   조작
+   · 마우스 이동 : 척력장
+   · 드래그      : 병 회전 + 관성
+   · 클릭        : 흩어졌다가 재결합
+   · 휠          : 줌
+   · F           : 병 형태 ↔ 자유 군집(swarm) 전환
    ============================================================= */
 
 // ── 튜닝 값 ──────────────────────────────────────────────────
@@ -20,6 +28,17 @@ const CFG = {
   repelRadius: 150,  // 마우스 척력 반경
   repelStrength: 2.0,
   maxVelocity: 22,
+
+  // 파티클 사이 관계 힘
+  relationRadius: 76,   // 이웃으로 볼 거리
+  relationStrength: 0.10, // 병 모드에서 관계 힘의 세기
+  relationSwarm: 0.72,    // 군집 모드에서 관계 힘의 세기
+  separation: 0.16,       // 근거리에서 항상 밀어내는 힘
+  swirl: 0.05,            // 관계 힘에 섞는 접선(회전) 성분
+  maxNeighbors: 22,        // 한 파티클이 확인할 최대 이웃 수
+  swarmSpring: 0.0035,    // 군집 모드에서 목표점을 놓아주는 정도
+  swarmPull: 0.00045,     // 군집을 화면 중앙 근처로 붙잡는 힘
+  swarmOrbit: 0.010,      // 군집 전체를 돌리는 접선 힘
 };
 
 const PAL = {
@@ -33,6 +52,20 @@ const PAL = {
   spark: [255, 250, 240],
   halo: [232, 186, 132],
   base: [242, 238, 222],
+};
+
+// ── 파티클 사이의 관계 행렬 ──────────────────────────────────
+// 행 = 힘을 받는 파티클, 열 = 힘을 주는 상대 파티클
+// 양수 = 인력, 음수 = 척력, 0 = 무관심
+// 비대칭이라서 A→B와 B→A가 다르다.
+// 이 차이만으로 군집·분리·순환이 생긴다.
+const REL = {
+  shell:   { shell:  0.55, helix:  0.14, ridge: -0.10, liquid:  0.32, sparkle:  0.10, halo: -0.26 },
+  helix:   { shell:  0.16, helix: -0.38, ridge:  0.62, liquid: -0.22, sparkle:  0.55, halo:  0.12 },
+  ridge:   { shell: -0.08, helix:  0.58, ridge: -0.55, liquid:  0.20, sparkle:  0.34, halo: -0.16 },
+  liquid:  { shell:  0.36, helix: -0.24, ridge:  0.18, liquid:  0.64, sparkle: -0.50, halo:  0.06 },
+  sparkle: { shell:  0.12, helix:  0.52, ridge:  0.30, liquid: -0.48, sparkle: -0.62, halo:  0.46 },
+  halo:    { shell: -0.28, helix:  0.10, ridge: -0.14, liquid:  0.06, sparkle:  0.42, halo: -0.34 },
 };
 
 // J'adore 실루엣: 큰 진주 구슬 → 위로 벌어지는 트럼펫형 골드 넥
@@ -130,6 +163,11 @@ let pointerActive = false;
 let dragging = false;
 let dragDist = 0;
 let lastPX = 0;
+
+// 관계 힘 실험 모드
+let swarmMode = false;
+let swarmBlend = 0;
+const grid = new Map();
 
 // ── 유틸 ─────────────────────────────────────────────────────
 function clampV(v, a, b) {
@@ -280,6 +318,17 @@ class Particle {
     this.hz = home.z;
     this.kind = kind;
 
+    // 같은 종류라도 개체마다 관계 감수성이 조금씩 다르다.
+    // → 완전히 똑같은 군집이 아니라 살아있는 덩어리처럼 보인다.
+    this.aff = {
+      shell: 0.84 + Math.random() * 0.32,
+      helix: 0.84 + Math.random() * 0.32,
+      ridge: 0.84 + Math.random() * 0.32,
+      liquid: 0.84 + Math.random() * 0.32,
+      sparkle: 0.84 + Math.random() * 0.32,
+      halo: 0.84 + Math.random() * 0.32,
+    };
+
     // 표면 법선 방향 (조명 계산용)
     const theta = Math.atan2(home.z, home.x);
     this.cTheta = Math.cos(theta);
@@ -397,11 +446,24 @@ class Particle {
     const tx = cx + x * scale * persp;
     const ty = cy + y * scale * persp;
 
-    // 3) 힘: 스프링
+    // 3) 힘: 스프링 (군집 모드에서는 목표점을 거의 놓아준다)
     const scattering = now < this.scatterUntil;
-    const k = scattering ? 0.008 : CFG.spring;
+    const homeK =
+      CFG.spring + (CFG.swarmSpring - CFG.spring) * swarmBlend;
+    const k = scattering ? 0.008 : homeK;
     let fx = (tx - this.px) * k;
     let fy = (ty - this.py) * k;
+
+    // 3b) 군집 모드: 화면 중앙을 향한 약한 중심력 + 접선 회전
+    if (swarmBlend > 0.001) {
+      const dx = cx - this.px;
+      const dy = cy - this.py;
+      const d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const pull = CFG.swarmPull * swarmBlend;
+      const orbit = CFG.swarmOrbit * swarmBlend;
+      fx += dx * pull - dy * orbit;
+      fy += dy * pull + dx * orbit;
+    }
 
     // 4) 힘: 공기 저항
     fx -= this.vx * CFG.damping;
@@ -480,6 +542,79 @@ class Particle {
       ctx.globalAlpha = Math.min(1, a * 0.4);
       ctx.fillRect(this.px - L / 2, this.py - 0.5, L, 1);
       ctx.fillRect(this.px - 0.5, this.py - L / 2, 1, L);
+    }
+  }
+}
+
+// ── 관계 힘: 이웃 파티클끼리 종류에 따라 당기고 민다 ──────────
+// 비용을 줄이기 위해 공간 해시 그리드로 주변 셀만 본다.
+// 각 파티클은 자기 기준의 REL[내 종류][상대 종류]만 적용하므로
+// A→B와 B→A의 힘이 자연스럽게 달라진다.
+function applyRelations(dt) {
+  const R = CFG.relationRadius;
+  const R2 = R * R;
+  const inv = 1 / R;
+
+  grid.clear();
+  for (let i = 0; i < particles.length; i++) {
+    const p = particles[i];
+    p._gx = Math.floor(p.px * inv) + 8192;
+    p._gy = Math.floor(p.py * inv) + 8192;
+    const key = (p._gx << 14) | p._gy;
+    const bucket = grid.get(key);
+    if (bucket) bucket.push(p);
+    else grid.set(key, [p]);
+  }
+
+  const strength =
+    CFG.relationStrength +
+    (CFG.relationSwarm - CFG.relationStrength) * swarmBlend;
+  const sep = CFG.separation * (1 + swarmBlend * 0.8);
+  const swirl = CFG.swirl * (1 + swarmBlend * 1.4);
+  const maxN = CFG.maxNeighbors;
+
+  for (let i = 0; i < particles.length; i++) {
+    const a = particles[i];
+    const row = REL[a.kind];
+    const gx = a._gx;
+    const gy = a._gy;
+    let links = 0;
+
+    for (let ox = -1; ox <= 1 && links < maxN; ox++) {
+      for (let oy = -1; oy <= 1 && links < maxN; oy++) {
+        const bucket = grid.get(((gx + ox) << 14) | (gy + oy));
+        if (!bucket) continue;
+
+        for (let j = 0; j < bucket.length; j++) {
+          const b = bucket[j];
+          if (b === a) continue;
+
+          const dx = b.px - a.px;
+          const dy = b.py - a.py;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < 0.25 || d2 > R2) continue;
+
+          const d = Math.sqrt(d2);
+          const nx = dx / d;
+          const ny = dy / d;
+
+          // 거리에 따라 부드럽게 줄어드는 인력/척력
+          const fall = 1 - d / R;
+          const mag = fall * fall;
+          const rel = (row[b.kind] || 0) * a.aff[b.kind];
+
+          // 아주 가까우면 관계와 무관하게 서로 밀어낸다 (뭉침 방지)
+          const near = 1 - Math.min(1, d / (R * 0.4));
+          const f = rel * mag * strength - near * sep;
+
+          // 인력/척력 + 접선 성분(순환을 만든다)
+          a.vx += (nx * f - ny * swirl * mag) * dt;
+          a.vy += (ny * f + nx * swirl * mag) * dt;
+
+          links++;
+          if (links >= maxN) break;
+        }
+      }
     }
   }
 }
@@ -642,9 +777,12 @@ function draw() {
   const t = now / 1000;
   const dt = clampV(deltaTime / 16.667, 0.4, 2);
 
-  // 자전 & 관성
+  // 자전 & 관성 (군집 모드에서는 회전을 늦춘다)
   spinVel *= Math.pow(0.94, dt);
-  rotation += (CFG.spin + spinVel) * dt;
+  rotation += (CFG.spin + spinVel) * dt * (1 - swarmBlend * 0.72);
+
+  // 병 형태 ↔ 자유 군집 전환을 부드럽게 보간
+  swarmBlend += ((swarmMode ? 1 : 0) - swarmBlend) * 0.035 * dt;
 
   // 마우스 높이에 따른 미세한 카메라 기울기
   const tiltTarget = CFG.tilt + (mouseY / height - 0.5) * 0.06;
@@ -693,6 +831,9 @@ function draw() {
   );
 
   // ── 파티클 ──
+  // ── 파티클 사이 관계 힘 (스프링보다 먼저 속도에 더한다) ──
+  applyRelations(dt);
+
   const cosA = Math.cos(rotation);
   const sinA = Math.sin(rotation);
   const cosX = Math.cos(tilt);
@@ -799,6 +940,13 @@ function mouseMoved() {
 function mouseWheel(event) {
   zoom = clampV(zoom * (1 - event.delta * 0.0006), 0.72, 1.5);
   return false;
+}
+
+function keyPressed() {
+  if (key === "f" || key === "F") {
+    swarmMode = !swarmMode;
+    flash = Math.max(flash, 0.45);
+  }
 }
 
 function windowResized() {
